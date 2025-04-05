@@ -258,6 +258,33 @@ static void smp_stop_cpu(int index, const struct cpu_info *cpu, bool deep_sleep)
     }
 }
 
+static u64 smp_get_iorvbar(int node, int cpu)
+{
+    u64 cpu_impl_reg[2];
+
+    if (ADT_GETPROP_ARRAY(adt, node, "cpu-impl-reg", cpu_impl_reg) >= 0)
+        return cpu_impl_reg[0];
+
+    if (ADT_GETPROP(adt, node, "reg-private", &cpu_impl_reg[0]) >= 0)
+        return (cpu_impl_reg[0] + 0x40000);
+
+    int arm_io_node;
+    if ((arm_io_node = adt_path_offset(adt, "/arm-io")) < 0) {
+        printf("smp: Error getting /arm-io node\n");
+        return 0;
+    }
+
+    u32 reg_len;
+    const u64 *regs = adt_getprop(adt, arm_io_node, "reg", &reg_len);
+    if (!regs)
+        return 0;
+    u32 index = 2 * cpu + 2;
+    if (reg_len < index)
+        return 0;
+
+    return regs[0];
+}
+
 int smp_init(void)
 {
     if (smp_initialized)
@@ -400,25 +427,19 @@ int smp_init(void)
             continue;
 
         u32 reg;
-        u64 cpu_impl_reg[2];
+        u64 iorvbar = smp_get_iorvbar(cpu_node, i);
+
+        if (!iorvbar)
+            continue;
+
         if (ADT_GETPROP(adt, cpu_node, "reg", &reg) < 0)
             continue;
-        if (ADT_GETPROP_ARRAY(adt, cpu_node, "cpu-impl-reg", cpu_impl_reg) < 0) {
-            u32 reg_len;
-            const u64 *regs = adt_getprop(adt, arm_io_node, "reg", &reg_len);
-            if (!regs)
-                continue;
-            u32 index = 2 * i + 2;
-            if (reg_len < index)
-                continue;
-            memcpy(cpu_impl_reg, &regs[index], 16);
-        }
 
         cpu_info[i].valid = true;
         cpu_info[i].core = FIELD_GET(CPU_REG_CORE, reg);
         cpu_info[i].cluster = FIELD_GET(CPU_REG_CLUSTER, reg);
         cpu_info[i].die = FIELD_GET(CPU_REG_DIE, reg);
-        cpu_info[i].impl_reg = cpu_impl_reg[0];
+        cpu_info[i].impl_reg = iorvbar;
     }
 
     cpu_start_base = pmgr_reg + cpu_start_off;
